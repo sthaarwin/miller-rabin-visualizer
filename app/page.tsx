@@ -117,7 +117,12 @@ export default function Page() {
           <TabsTrigger value="overview">Overview</TabsTrigger>
         </TabsList>
         <TabsContent value="analytics" className="mt-4">
-          <AnalyticsCharts n={parsed} currentK={k} visibleRounds={currentRound} />
+          <AnalyticsCharts
+            currentK={k}
+            visibleRounds={currentRound}
+            roundTimes={result?.roundTimes ?? []}
+            hasResult={result !== null}
+          />
         </TabsContent>
         <TabsContent value="overview" className="mt-4">
           <EducationPanel />

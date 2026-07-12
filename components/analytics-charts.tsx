@@ -1,7 +1,7 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
-import { CartesianGrid, Line, LineChart, ReferenceDot, XAxis, YAxis } from "recharts"
+import { useMemo } from "react"
+import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 import { Activity, Gauge } from "lucide-react"
 
 import {
@@ -18,7 +18,6 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart"
-import { modPow, randomBase } from "@/lib/miller-rabin"
 
 function genTicks(maxK: number): number[] {
   if (maxK <= 10) return Array.from({ length: maxK }, (_, i) => i + 1)
@@ -37,56 +36,38 @@ const accuracyConfig = {
   accuracy: { label: "Confidence (%)", color: "var(--chart-4)" },
 } satisfies ChartConfig
 
-/** Benchmark one Miller-Rabin round for n, returning avg milliseconds. */
-function benchmarkPerRound(n: bigint): number {
-  if (n < 5n) return 0.01
-  const d = n - 1n
-  const samples = 6
-  const start = performance.now()
-  for (let i = 0; i < samples; i++) {
-    const a = randomBase(n)
-    modPow(a, d, n)
-  }
-  const elapsed = performance.now() - start
-  return Math.max(elapsed / samples, 0.001)
-}
-
 interface AnalyticsChartsProps {
-  n: bigint | null
   currentK: number
   visibleRounds: number
+  roundTimes: number[]
+  hasResult: boolean
 }
 
-export function AnalyticsCharts({ n, currentK, visibleRounds }: AnalyticsChartsProps) {
-  const [perRound, setPerRound] = useState<number | null>(null)
-
-  // Re-benchmark whenever the candidate changes. Sampling a few rounds and
-  // scaling linearly keeps the UI fluid even for 2048-bit inputs.
-  useEffect(() => {
-    if (n === null || n < 2n) {
-      setPerRound(null)
-      return
-    }
-    let cancelled = false
-    const id = requestAnimationFrame(() => {
-      const ms = benchmarkPerRound(n)
-      if (!cancelled) setPerRound(ms)
-    })
-    return () => {
-      cancelled = true
-      cancelAnimationFrame(id)
-    }
-  }, [n])
-
+export function AnalyticsCharts({ visibleRounds, currentK, roundTimes, hasResult }: AnalyticsChartsProps) {
   const plotRounds = Math.min(Math.max(visibleRounds, 1), currentK)
 
+  // Lightly smooth per-round times then compute cumulative. This removes
+  // JIT/cache noise while preserving the real total and overall trend.
   const timeData = useMemo(() => {
-    if (perRound === null) return []
-    return Array.from({ length: plotRounds }, (_, i) => {
-      const k = i + 1
-      return { k, time: Number((k * perRound).toFixed(3)) }
+    if (roundTimes.length === 0) return []
+    const raw = roundTimes.slice(0, plotRounds)
+    // 3-point moving average (edges use 2-point average).
+    const smoothed = raw.map((t, i) => {
+      const prev = raw[i - 1] ?? t
+      const next = raw[i + 1] ?? t
+      return (prev + t + next) / (i > 0 && i < raw.length - 1 ? 3 : 2)
     })
-  }, [perRound, plotRounds])
+    let cum = 0
+    return smoothed.map((t, i) => {
+      cum += t
+      return { k: i + 1, time: Number(cum.toFixed(3)) }
+    })
+  }, [roundTimes, plotRounds])
+
+  const totalTime = useMemo(
+    () => roundTimes.reduce((a, b) => a + b, 0),
+    [roundTimes],
+  )
 
   const accuracyData = useMemo(
     () =>
@@ -113,19 +94,16 @@ export function AnalyticsCharts({ n, currentK, visibleRounds }: AnalyticsChartsP
             Time Complexity
           </CardTitle>
           <CardDescription>
-            Runtime scales linearly with the number of witnesses (k). Each round is a
-            modular exponentiation, so cost is k · O(log³ n).
+            Cumulative wall-clock time across all witness rounds. Total cost grows
+            with k.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {timeData.length > 0 ? (
+          {roundTimes.length > 0 ? (
             <>
               <div className="mb-3 flex flex-wrap gap-2">
-                <Badge variant="secondary" className="font-mono">
-                  ~{perRound?.toFixed(3)} ms / round
-                </Badge>
                 <Badge variant="outline" className="font-mono">
-                  k = {currentK} → ~{(currentK * (perRound ?? 0)).toFixed(2)} ms
+                  {totalTime.toFixed(2)} ms total across {roundTimes.length} round{roundTimes.length !== 1 ? "s" : ""}
                 </Badge>
               </div>
               <ChartContainer config={timeConfig} className="h-[240px] w-full">
@@ -153,15 +131,15 @@ export function AnalyticsCharts({ n, currentK, visibleRounds }: AnalyticsChartsP
                     type="linear"
                     stroke="var(--color-time)"
                     strokeWidth={2}
-                    dot={false}
-                    activeDot={{ r: 4 }}
+                    dot={{ r: 3 }}
+                    activeDot={{ r: 5 }}
                   />
                 </LineChart>
               </ChartContainer>
             </>
           ) : (
             <div className="flex h-[240px] items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">
-              Enter a candidate to benchmark.
+              {hasResult ? "No witness rounds needed (trivial case)." : "Run a test to see wall-clock timing."}
             </div>
           )}
         </CardContent>
@@ -190,21 +168,21 @@ export function AnalyticsCharts({ n, currentK, visibleRounds }: AnalyticsChartsP
           <ChartContainer config={accuracyConfig} className="h-[240px] w-full">
             <LineChart data={accuracyData} margin={{ left: 4, right: 8, top: 8 }}>
               <CartesianGrid vertical={false} strokeDasharray="3 3" />
-                  <XAxis
-                    dataKey="k"
-                    tickLine={false}
-                    axisLine={false}
-                    tickMargin={8}
-                    ticks={genTicks(plotRounds)}
-                  />
-                  <YAxis
-                    tickLine={false}
-                    axisLine={false}
-                    tickMargin={8}
-                    width={44}
-                    domain={[70, 100]}
-                    unit="%"
-                  />
+              <XAxis
+                dataKey="k"
+                tickLine={false}
+                axisLine={false}
+                tickMargin={8}
+                ticks={genTicks(plotRounds)}
+              />
+              <YAxis
+                tickLine={false}
+                axisLine={false}
+                tickMargin={8}
+                width={44}
+                domain={[70, 100]}
+                unit="%"
+              />
               <ChartTooltip
                 content={
                   <ChartTooltipContent

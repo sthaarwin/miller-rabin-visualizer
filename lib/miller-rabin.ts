@@ -26,6 +26,7 @@ export interface TestResult {
   d: bigint
   rounds: number
   steps: TraceStep[]
+  roundTimes: number[] // wall-clock ms per executed round
   witnessBase?: bigint
   trivial?: boolean
 }
@@ -103,7 +104,7 @@ export function runMillerRabin(n: bigint, rounds: number): TestResult {
       detail: `${n} is less than 2, so it is not prime by definition.`,
       status: "fail",
     })
-    return { n, isProbablePrime: false, s: 0, d: 0n, rounds: 0, steps, trivial: true }
+    return { n, isProbablePrime: false, s: 0, d: 0n, rounds: 0, steps, roundTimes: [], trivial: true }
   }
   if (n === 2n || n === 3n) {
     push({
@@ -113,7 +114,7 @@ export function runMillerRabin(n: bigint, rounds: number): TestResult {
       detail: `${n} is a known small prime — no witnesses required.`,
       status: "pass",
     })
-    return { n, isProbablePrime: true, s: 0, d: 0n, rounds: 0, steps, trivial: true }
+    return { n, isProbablePrime: true, s: 0, d: 0n, rounds: 0, steps, roundTimes: [], trivial: true }
   }
   if ((n & 1n) === 0n) {
     push({
@@ -123,7 +124,7 @@ export function runMillerRabin(n: bigint, rounds: number): TestResult {
       detail: `${n} is even and greater than 2, so it is composite.`,
       status: "fail",
     })
-    return { n, isProbablePrime: false, s: 0, d: 0n, rounds: 0, steps, trivial: true }
+    return { n, isProbablePrime: false, s: 0, d: 0n, rounds: 0, steps, roundTimes: [], trivial: true }
   }
 
   // Step 1: factor n - 1 = 2^s * d.
@@ -142,7 +143,18 @@ export function runMillerRabin(n: bigint, rounds: number): TestResult {
   let composite = false
   let witnessBase: bigint | undefined
 
+  const roundTimes: number[] = []
+
+  // Warm-up several full rounds to prime JIT and CPU caches so
+  // per-round times are stable from the first measured round.
+  for (let w = 0; w < 10; w++) {
+    const wa = randomBase(n)
+    let wx = modPow(wa, d, n)
+    for (let r = 1; r < s; r++) wx = (wx * wx) % n
+  }
+
   for (let round = 1; round <= rounds && !composite; round++) {
+    const roundStart = performance.now()
     const a = randomBase(n)
     push({
       round,
@@ -164,6 +176,7 @@ export function runMillerRabin(n: bigint, rounds: number): TestResult {
     })
 
     if (x === 1n || x === n - 1n) {
+      roundTimes.push(performance.now() - roundStart)
       push({
         round,
         kind: "round-pass",
@@ -207,6 +220,8 @@ export function runMillerRabin(n: bigint, rounds: number): TestResult {
         status: "fail",
       })
     }
+
+    roundTimes.push(performance.now() - roundStart)
   }
 
   if (!composite) {
@@ -226,6 +241,7 @@ export function runMillerRabin(n: bigint, rounds: number): TestResult {
     d,
     rounds,
     steps,
+    roundTimes,
     witnessBase,
     trivial: false,
   }
